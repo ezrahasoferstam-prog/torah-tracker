@@ -68,6 +68,14 @@ label{font-size:13px;color:var(--ink2);display:block;margin:10px 0 4px;font-weig
 .histrow{display:flex;justify-content:space-between;align-items:center;font-size:13.5px;padding:8px 4px;border-bottom:1px dashed var(--line)}
 .histrow button{border:none;background:none;color:var(--red);cursor:pointer;font-size:15px}
 .footer{text-align:center;font-size:11px;color:var(--ink2);margin-top:16px}
+.sq{position:relative}
+.sq.ph::after{content:"📷";position:absolute;top:-5px;inset-inline-start:-4px;font-size:11px;background:#fff;border-radius:8px;line-height:1;padding:1px}
+.thumbs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.thumbs img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;border:1.5px solid var(--line);cursor:pointer;background:#fff}
+.thumbs .d{font-size:11px;color:var(--ink2);text-align:center;margin-top:2px}
+.viewer{position:fixed;inset:0;background:#000e;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;gap:12px}
+.viewer img{max-width:100%;max-height:78vh;object-fit:contain;border-radius:8px}
+.viewer .row{width:100%;max-width:420px}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:24px;font-size:14px;opacity:0;transition:opacity .3s;pointer-events:none;z-index:9}
 </style>
 </head>
@@ -135,11 +143,45 @@ function todayISO(){return fmtISO(new Date());}
 function hebrewLabel(date){const h=hFromFixed(rdOf(date));return h.d+" ב"+hYearMonths(h.y)[h.m-1]+" "+h.y;}
 /* ===== נתונים ===== */
 const LSKEY="torahTrackerV1";
-function defaultState(){return {
+function defaultState(){return {notes:{},
   settings:{dailyGoal:42, weeklyGoalCols:4, monthlyGoalSheets:4, cycleType:"hebrew", writingDaysPerWeek:4, finalDeadline:""},
   sessions:[], skippedSheets:[]
 };}
 let S=load();
+/* ===== תמונות ליריעות: נשמרות בטלפון בלבד (IndexedDB), לא ב-localStorage בגלל הגודל ===== */
+let PH=[];
+const PHDB="torahPhotosV1";
+function phOpen(){return new Promise((ok,no)=>{const r=indexedDB.open(PHDB,1);r.onupgradeneeded=()=>r.result.createObjectStore("p",{keyPath:"id"});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});}
+async function phLoad(){try{const db=await phOpen();PH=await new Promise((ok,no)=>{const q=db.transaction("p").objectStore("p").getAll();q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);});}catch(e){PH=[];}}
+async function phPut(p){const db=await phOpen();await new Promise((ok,no)=>{const t=db.transaction("p","readwrite");t.objectStore("p").put(p);t.oncomplete=ok;t.onerror=()=>no(t.error);});}
+async function phDel(id){const db=await phOpen();await new Promise((ok,no)=>{const t=db.transaction("p","readwrite");t.objectStore("p").delete(id);t.oncomplete=ok;t.onerror=()=>no(t.error);});}
+async function phClear(){const db=await phOpen();await new Promise((ok,no)=>{const t=db.transaction("p","readwrite");t.objectStore("p").clear();t.oncomplete=ok;t.onerror=()=>no(t.error);});}
+function phOfCol(c){return PH.filter(p=>p.col===c).sort((a,b)=>a.ts-b.ts);}
+function phOf(n){return PH.filter(p=>p.sheet===n).sort((a,b)=>a.ts-b.ts);}
+function shrink(file){return new Promise((ok,no)=>{const img=new Image(),u=URL.createObjectURL(file);
+  img.onload=()=>{const m=1600,k=Math.min(1,m/Math.max(img.width,img.height)),c=document.createElement("canvas");
+    c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+    URL.revokeObjectURL(u);ok(c.toDataURL("image/jpeg",0.8));};
+  img.onerror=()=>{URL.revokeObjectURL(u);no();};img.src=u;});}
+async function addPhotos(c,ev){const n=colSheet(c);
+  const files=[...ev.target.files].slice(0,1);ev.target.value="";let added=0;
+  for(const f of files){try{const data=await shrink(f);for(const o of phOfCol(c)){await phDel(o.id);}PH=PH.filter(x=>x.col!==c);const p={id:Date.now()+Math.floor(Math.random()*1000)+added,sheet:n,col:c,ts:Date.now(),data};await phPut(p);PH.push(p);added++;}catch(e){}}
+  if(added)toast(added===1?"התמונה נשמרה":added+" תמונות נשמרו");else toast("לא הצלחתי לשמור את התמונה");
+  if(location.hash==="#sheet/"+n)vSheet(n);
+}
+function saveNote(c,v){if(!S.notes)S.notes={};v=v.trim();if(v)S.notes[c]=v;else delete S.notes[c];save();toast("ההערה נשמרה");}
+function viewPhoto(id){
+  const p=PH.find(x=>x.id===id);if(!p)return;
+  const v=document.createElement("div");v.className="viewer";v.id="viewer";
+  v.innerHTML=`<img src="${p.data}"><div class="row"><button class="btn btn-ghost" style="color:#fff;border-color:#fff8" onclick="closeViewer()">סגור</button><button class="btn btn-ghost" style="color:#ff9c94;border-color:#ff9c94" onclick="delPhoto(${id})">🗑 מחק</button></div>`;
+  document.body.appendChild(v);
+}
+function closeViewer(){const v=document.getElementById("viewer");if(v)v.remove();}
+async function delPhoto(id){
+  if(!confirm("למחוק את התמונה?"))return;
+  const p=PH.find(x=>x.id===id);await phDel(id);PH=PH.filter(x=>x.id!==id);closeViewer();
+  if(p&&location.hash==="#sheet/"+p.sheet)vSheet(p.sheet);
+}
 function load(){try{const s=JSON.parse(localStorage.getItem(LSKEY));if(s&&s.settings)return Object.assign(defaultState(),s);}catch(e){}return defaultState();}
 function save(){localStorage.setItem(LSKEY,JSON.stringify(S));}
 /* ===== כיסוי: כל השורות הכתובות, נגזר מהרישומים ===== */
@@ -353,7 +395,7 @@ function vMap(){
   let cells="";
   for(let n=1;n<=62;n++){
     const stt=sheetStatus(cov,n);
-    cells+=`<button class="sq ${stt==="none"?"":stt}" onclick="nav('#sheet/${n}')">${n}</button>`;
+    cells+=`<button class="sq ${stt==="none"?"":stt}${phOf(n).length?" ph":""}" onclick="nav('#sheet/${n}')">${n}</button>`;
   }
   document.getElementById("app").innerHTML=`
   <button class="back" onclick="nav('')">‹ בית</button>
@@ -377,12 +419,16 @@ function vSheet(n){
     }
     colsHtml+=`<div class="colrow"><div class="ct">עמוד ${gem(c)} (${c}) ${wn===LINES_PER_COL?"✅":wn?`· ${wn}/42`:""} ${SPECIAL_COLS[c]?`<span class="pill" style="background:#222">${SPECIAL_COLS[c]}</span>`:""}</div>
     <div class="colbar">${bars}</div>
-    <div class="cs">${miss.length&&wn?("חסרות: "+miss.map(r=>R(r[0],r[1])).join(", ")):(wn===LINES_PER_COL?"הושלם":"טרם נכתב")}</div></div>`;
+    <div class="cs">${miss.length&&wn?("חסרות: "+miss.map(r=>R(r[0],r[1])).join(", ")):(wn===LINES_PER_COL?"הושלם":"טרם נכתב")}</div>
+    ${phOfCol(c).length?`<div class="thumbs">${phOfCol(c).map(p=>`<div><img src="${p.data}" onclick="viewPhoto(${p.id})"><div class="d">${fmtISO(new Date(p.ts)).split("-").reverse().join(".")}</div></div>`).join("")}</div>`:""}
+    <div style="margin-top:8px"><button class="btn-ghost" style="width:100%" onclick="document.getElementById('phfile${c}').click()">${phOfCol(c).length?"📷 החלף תמונה":"📷 צלם את העמוד"}</button></div>
+    <input type="file" id="phfile${c}" accept="image/*" style="display:none" onchange="addPhotos(${c},event)">
+    <textarea rows="1" placeholder="הערה / בעיות בעמוד (לא חובה)" style="width:100%;margin-top:8px;padding:9px;border:1.5px solid var(--line);border-radius:12px;font-size:14px;font-family:inherit;background:#fff;color:var(--ink)" onchange="saveNote(${c},this.value)">${esc((S.notes&&S.notes[c])||"")}</textarea></div>`;
   }
   document.getElementById("app").innerHTML=`
   <button class="back" onclick="nav('#map')">‹ מפת הספר</button>
   <h1>יריעה ${n}</h1>
-  <div class="sub">פרשת ${SHEET_PARASHA[n-1]} · עמודים ${gem(f)}–${gem(f+cnt-1)} ${stt==="skip"?'<span class="pill">דולגה — להשלמה</span>':""}</div>
+  <div class="sub">פרשת ${SHEET_PARASHA[n-1]} · עמודים ${gem(f)}–${gem(f+cnt-1)} ${stt==="skip"?'<span class="pill">דולגה — להשלמה</span>':""}<br>📷 ${new Set(phOf(n).map(p=>p.col)).size} מתוך ${cnt} עמודים צולמו</div>
   <div class="card">${colsHtml}</div>
   <button class="btn ${skipped?"":"btn-gold"}" style="${skipped?"background:#eee;color:#333":""}" onclick="toggleSkip(${n})">${skipped?"בטל סימון דילוג":"סמן כדולגה — להשלמה"}</button>
   <div class="muted" style="margin-top:8px;text-align:center">יריעה שדולגה תופיע במפה ובבית עד שתושלם.</div>`;
@@ -473,7 +519,7 @@ function vSettings(){
   </div>
   <div class="card">
     <b>גיבוי ושחזור</b>
-    <div class="muted" style="margin:4px 0 10px">הנתונים נשמרים בטלפון. מומלץ לגבות מדי פעם.</div>
+    <div class="muted" style="margin:4px 0 10px">הנתונים והתמונות נשמרים בטלפון בלבד. הגיבוי כולל גם את התמונות (הקובץ יכול להיות גדול). מומלץ לגבות מדי פעם.</div>
     <div class="row">
       <button class="btn-ghost" onclick="backup()">⬇️ גיבוי</button>
       <button class="btn-ghost" onclick="document.getElementById('restorefile').click()">⬆️ שחזור</button>
@@ -494,8 +540,8 @@ function saveSettings(){
   save();toast("ההגדרות נשמרו");nav("");
 }
 /* ===== גיבוי / שחזור / איפוס ===== */
-function backup(){
-  const blob=new Blob([JSON.stringify(S,null,1)],{type:"application/json"});
+async function backup(){
+  const blob=new Blob([JSON.stringify(Object.assign({},S,{photos:PH}))],{type:"application/json"});
   const a=document.createElement("a");
   a.href=URL.createObjectURL(blob);
   a.download="torah-backup-"+todayISO()+".json";a.click();
@@ -504,14 +550,17 @@ function backup(){
 function restore(ev){
   const f=ev.target.files[0];if(!f)return;
   const r=new FileReader();
-  r.onload=()=>{try{
+  r.onload=async()=>{try{
     const s=JSON.parse(r.result);
     if(!s.settings||!Array.isArray(s.sessions))throw 0;
-    S=Object.assign(defaultState(),s);save();toast("שוחזר בהצלחה");nav("");
+    const ph=Array.isArray(s.photos)?s.photos:null;delete s.photos;
+    S=Object.assign(defaultState(),s);save();
+    if(ph){await phClear();PH=[];for(const p of ph){if(p&&p.id&&p.data){await phPut(p);PH.push(p);}}}
+    toast(ph?"שוחזר בהצלחה, כולל "+ph.length+" תמונות":"שוחזר בהצלחה (בלי תמונות, הקובץ ישן)");nav("");
   }catch(e){toast("קובץ לא תקין");}};
   r.readAsText(f);
 }
-function resetAll(){if(confirm("למחוק את כל הנתונים?")){S=defaultState();save();nav("");}}
+async function resetAll(){if(confirm("למחוק את כל הנתונים, כולל התמונות?")){S=defaultState();save();await phClear();PH=[];nav("");}}
 /* ===== ניתוב ===== */
 function render(){
   const h=location.hash.replace(/^#/,"");
@@ -525,6 +574,7 @@ function render(){
   vHome();
 }
 render();
+phLoad().then(()=>{if(!document.getElementById('viewer'))render();});
 </script>
 </body>
 </html>
